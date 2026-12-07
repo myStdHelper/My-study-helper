@@ -96,7 +96,7 @@
  [],
  False,
  False,
- 1796386603,
+ 1796659057,
  [('runw.exe',
    'C:\\Users\\Ahmed Belgacem\\Desktop\\my helper '
    'workspace\\.venv\\Lib\\site-packages\\PyInstaller\\bootloader\\Windows-64bit-intel\\runw.exe',

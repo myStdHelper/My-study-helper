@@ -3160,13 +3160,13 @@
    'C:\\Users\\Ahmed Belgacem\\Desktop\\my helper '
    'workspace\\.venv\\Lib\\site-packages\\customtkinter\\windows\\widgets\\utility\\utility_functions.py',
    'DATA'),
+  ('data\\attachments\\chapter_2\\20261207_164849_202714_timetable.jpeg',
+   'C:\\Users\\Ahmed Belgacem\\Desktop\\my helper '
+   'workspace\\data\\attachments\\chapter_2\\20261207_164849_202714_timetable.jpeg',
+   'DATA'),
   ('data\\gemini_config.json',
    'C:\\Users\\Ahmed Belgacem\\Desktop\\my helper '
    'workspace\\data\\gemini_config.json',
-   'DATA'),
-  ('data\\routage_statique_dynamique_rip-1_261203_225833.pdf',
-   'C:\\Users\\Ahmed Belgacem\\Desktop\\my helper '
-   'workspace\\data\\routage_statique_dynamique_rip-1_261203_225833.pdf',
    'DATA'),
   ('data\\study_manager.db',
    'C:\\Users\\Ahmed Belgacem\\Desktop\\my helper '
