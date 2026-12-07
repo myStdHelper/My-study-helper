@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
+import shutil
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
 import customtkinter as ctk
-from PIL import Image, ImageTk
+from PIL import Image
 
 try:
     import winsound
@@ -21,6 +23,7 @@ from database import (
     add_chapter,
     delete_chapter,
     delete_subject,
+    ensure_branch_id,
     ensure_subject_and_branches,
     get_assignments,
     get_attachments_for_chapter,
@@ -226,12 +229,14 @@ class ModernStudyApp(ctk.CTk):
         ctk.set_default_color_theme("blue")
         self.configure(fg_color=PALETTE["bg"])
 
-        self.title("My Helper")
+        self.title("Study Manager")
         self.geometry("1280x780")
         self.minsize(1020, 640)
 
         self.base_dir = base_dir
         self.db_path = db_path
+        self.api_config_path = self.base_dir / "data" / "gemini_config.json"
+        self._load_saved_api_key()
         self.parser = parser
         self.entries: list[ScheduleEntry] = list(initial_entries or [])
         self.selected_row_idx: int | None = None
@@ -253,7 +258,7 @@ class ModernStudyApp(ctk.CTk):
         # Vault state
         self.current_chapter_id: int | None = None
         self._attachments: list[dict] = []
-        self._preview_img: ImageTk.PhotoImage | None = None
+        self._preview_img: ctk.CTkImage | None = None
 
         self._build_shell()
         self._show_page("schedule")
@@ -262,6 +267,49 @@ class ModernStudyApp(ctk.CTk):
         self._refresh_reminders_and_sessions()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._tick()
+
+    def _load_saved_api_key(self) -> str:
+        env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if env_key:
+            return env_key
+        if self.api_config_path.exists():
+            try:
+                data = json.loads(self.api_config_path.read_text(encoding="utf-8"))
+                saved = str(data.get("gemini_api_key") or "").strip()
+                if saved:
+                    os.environ["GEMINI_API_KEY"] = saved
+                    return saved
+            except Exception:
+                pass
+        return ""
+
+    def _save_api_key(self, key: str) -> None:
+        cleaned = key.strip()
+        os.environ["GEMINI_API_KEY"] = cleaned
+        try:
+            self.api_config_path.parent.mkdir(parents=True, exist_ok=True)
+            self.api_config_path.write_text(
+                json.dumps({"gemini_api_key": cleaned}, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _prompt_and_save_api_key(self) -> str:
+        current = self._load_saved_api_key()
+        entered = simpledialog.askstring(
+            "Gemini API Key",
+            "Enter your Gemini API key (saved locally so you won't be asked again):",
+            initialvalue=current,
+            show="*",
+            parent=self,
+        )
+        if not entered or not entered.strip():
+            return ""
+        cleaned = entered.strip()
+        self._save_api_key(cleaned)
+        self.parser = TimetableVisionParser(api_key=cleaned)
+        return cleaned
 
     def _on_close(self) -> None:
         if self._after_id is not None:
@@ -290,7 +338,7 @@ class ModernStudyApp(ctk.CTk):
         brand.grid(row=0, column=0, padx=18, pady=(24, 16), sticky="w")
         ctk.CTkLabel(
             brand,
-            text="My Helper",
+            text="Study Manager",
             font=ctk.CTkFont(size=20, weight="bold"),
             text_color=PALETTE["text"],
         ).pack(anchor="w")
@@ -348,7 +396,18 @@ class ModernStudyApp(ctk.CTk):
             command=self._toggle_theme,
         )
         self.theme_switch.select()
-        self.theme_switch.pack(anchor="w", padx=12, pady=(0, 12))
+        self.theme_switch.pack(anchor="w", padx=12, pady=(0, 8))
+
+        ctk.CTkButton(
+            bottom_rail,
+            text="API Key",
+            height=28,
+            corner_radius=8,
+            fg_color=PALETTE["row"],
+            hover_color=PALETTE["row_hover"],
+            text_color=PALETTE["text"],
+            command=self._prompt_and_save_api_key,
+        ).pack(fill="x", padx=12, pady=(0, 12))
 
         self.content_area = ctk.CTkFrame(self, fg_color="transparent")
         self.content_area.grid(row=0, column=1, sticky="nsew", padx=20, pady=20)
@@ -408,7 +467,7 @@ class ModernStudyApp(ctk.CTk):
         ).pack(anchor="w")
         ctk.CTkLabel(
             title_box,
-            text="Scan a photo with img2table + EasyOCR, refine slots, sync to vault, or export CSV",
+            text="Scan a photo with Gemini, refine slots manually, sync to vault, or export CSV",
             font=ctk.CTkFont(size=12),
             text_color=PALETTE["muted"],
         ).pack(anchor="w")
@@ -669,18 +728,11 @@ class ModernStudyApp(ctk.CTk):
         if not path:
             return
         if self.parser is None:
-            api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+            api_key = self._load_saved_api_key()
             if not api_key:
-                entered = simpledialog.askstring(
-                    "Gemini API Key",
-                    "Enter your Gemini API key (from Google AI Studio):",
-                    show="*",
-                    parent=self,
-                )
-                if not entered or not entered.strip():
+                api_key = self._prompt_and_save_api_key()
+                if not api_key:
                     return
-                api_key = entered.strip()
-                os.environ["GEMINI_API_KEY"] = api_key
             self.parser = TimetableVisionParser(api_key=api_key)
 
         self.sched_status_lbl.configure(text="Analyzing with Gemini...")
@@ -782,6 +834,7 @@ class ModernStudyApp(ctk.CTk):
             text_color=PALETTE["text"],
             command=lambda _v: self._refresh_vault_chapters(),
         )
+        self.vault_subj_box.set("")
         self.vault_subj_box.pack(side="left", fill="x", expand=True, padx=(0, 6))
         ctk.CTkButton(
             subj_bar,
@@ -937,6 +990,7 @@ class ModernStudyApp(ctk.CTk):
             text_color=PALETTE["text"],
             command=lambda _v: self._preview_selected_attachment(),
         )
+        self.attach_list_box.set("")
         self.attach_list_box.pack(side="left", padx=(0, 12))
         self.preview_lbl = ctk.CTkLabel(
             m_body, text="No image selected", width=180, height=110, text_color=PALETTE["muted"]
@@ -980,6 +1034,7 @@ class ModernStudyApp(ctk.CTk):
         self.current_chapter_id = None
         self.vault_title_lbl.configure(text="Select a chapter")
         self.notes_box.delete("1.0", "end")
+        self._refresh_attachments()
         self._refresh_vault_subjects()
 
     def _refresh_vault_chapters(self) -> None:
@@ -1015,21 +1070,21 @@ class ModernStudyApp(ctk.CTk):
 
     def _add_vault_chapter(self) -> None:
         subj = self.vault_subj_box.get().strip()
-        branch = self.vault_branch_seg.get()
+        branch = (self.vault_branch_seg.get() or "Cours").strip()
         if not subj:
-            messagebox.showwarning("Subject Required", "Create or select a subject first.")
+            messagebox.showwarning("Subject Required", "Create or select a subject first.", parent=self)
             return
         title = simpledialog.askstring("New Chapter", f"Chapter title ({subj} - {branch}):", parent=self)
         if not title or not title.strip():
             return
-        ensure_subject_and_branches(self.db_path, subj)
-        branches = get_branches_for_subject(self.db_path, subj)
-        b_match = next((b for b in branches if b["name"].lower() == branch.lower()), None)
-        if b_match:
-            cid = add_chapter(self.db_path, b_match["id"], title.strip())
+        try:
+            branch_id = ensure_branch_id(self.db_path, subj, branch)
+            cid = add_chapter(self.db_path, branch_id, title.strip())
             self.current_chapter_id = cid
             self._refresh_vault_chapters()
             self._open_chapter(cid)
+        except Exception as exc:
+            messagebox.showerror("Error Adding Chapter", f"Could not add chapter:\n{exc}", parent=self)
 
     def _open_chapter(self, chapter_id: int) -> None:
         ch = get_chapter(self.db_path, chapter_id)
@@ -1062,9 +1117,25 @@ class ModernStudyApp(ctk.CTk):
             self._refresh_attachments()
             self._refresh_vault_chapters()
 
+    def _copy_chapter_image_safe(self, chapter_id: int, src_path: str) -> str:
+        try:
+            rel = copy_image_to_chapter(self.base_dir, chapter_id, src_path)
+            if rel:
+                return str(rel)
+        except Exception:
+            pass
+
+        src_file = Path(src_path)
+        dest_dir = self.base_dir / "data" / "attachments" / f"chapter_{chapter_id}"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        dest_file = dest_dir / f"{stamp}_{src_file.name}"
+        shutil.copy2(src_file, dest_file)
+        return str(dest_file.relative_to(self.base_dir)).replace("\\", "/")
+
     def _attach_chapter_image(self) -> None:
         if self.current_chapter_id is None:
-            messagebox.showinfo("Select Chapter", "Select a chapter first.")
+            messagebox.showinfo("Select Chapter", "Select a chapter first.", parent=self)
             return
         src = filedialog.askopenfilename(
             parent=self,
@@ -1072,13 +1143,17 @@ class ModernStudyApp(ctk.CTk):
         )
         if not src:
             return
-        rel_path = copy_image_to_chapter(self.base_dir, self.current_chapter_id, src)
-        add_attachment(self.db_path, self.current_chapter_id, rel_path, Path(src).name)
-        self._refresh_attachments()
+        try:
+            rel_path = self._copy_chapter_image_safe(self.current_chapter_id, src)
+            add_attachment(self.db_path, self.current_chapter_id, str(rel_path), Path(src).name)
+            self._refresh_attachments()
+        except Exception as exc:
+            messagebox.showerror("Image Error", f"Failed to attach image:\n{exc}", parent=self)
 
     def _refresh_attachments(self) -> None:
         if self.current_chapter_id is None:
             self._attachments = []
+            self._preview_img = None
             self.attach_list_box.configure(values=[])
             self.attach_list_box.set("")
             self.preview_lbl.configure(image=None, text="No image selected")
@@ -1090,25 +1165,51 @@ class ModernStudyApp(ctk.CTk):
             self.attach_list_box.set(labels[0])
             self._preview_selected_attachment()
         else:
+            self._preview_img = None
             self.attach_list_box.set("")
             self.preview_lbl.configure(image=None, text="No image selected")
 
+    def _resolve_attachment_path(self, raw_rel_path: str) -> Path | None:
+        cleaned = (raw_rel_path or "").strip()
+        if not cleaned:
+            return None
+        p = Path(cleaned)
+        candidates = [
+            p,
+            self.base_dir / p,
+            self.base_dir / "data" / p,
+        ]
+        for cand in candidates:
+            if cand.exists() and cand.is_file():
+                return cand
+        return None
+
     def _preview_selected_attachment(self) -> None:
-        sel = self.attach_list_box.get()
+        sel = self.attach_list_box.get().strip()
         if not sel or ":" not in sel:
             return
-        att_id = int(sel.split(":", 1)[0])
+        try:
+            att_id = int(sel.split(":", 1)[0])
+        except ValueError:
+            return
         att = next((a for a in self._attachments if a["id"] == att_id), None)
         if not att:
             return
-        full_path = self.base_dir / att["file_path"]
-        if not full_path.exists():
+        full_path = self._resolve_attachment_path(str(att.get("file_path") or ""))
+        if full_path is None:
+            self._preview_img = None
             self.preview_lbl.configure(image=None, text="File missing")
             return
-        pil_img = Image.open(full_path)
-        pil_img.thumbnail((180, 110))
-        self._preview_img = ImageTk.PhotoImage(pil_img)
-        self.preview_lbl.configure(image=self._preview_img, text="")
+        try:
+            with Image.open(full_path) as im:
+                pil_img = im.convert("RGBA")
+                pil_img.thumbnail((180, 110))
+                w, h = max(1, pil_img.width), max(1, pil_img.height)
+                self._preview_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=(w, h))
+            self.preview_lbl.configure(image=self._preview_img, text="")
+        except Exception:
+            self._preview_img = None
+            self.preview_lbl.configure(image=None, text="Preview unavailable")
 
     # ---------------- REMINDERS & FOCUS TIMER PAGE ----------------
 
